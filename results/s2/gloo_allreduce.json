@@ -1,0 +1,32 @@
+[
+  {
+    "world_size": 2,
+    "tensor_mb": 64,
+    "sum_check": 2.0,
+    "ring_factor_2_N_minus_1_over_N": 1.0,
+    "median_ms": 317.43,
+    "min_ms": 229.02,
+    "implied_bw_MB_s": 201.6,
+    "implied_bw_Gbps": 1.58
+  },
+  {
+    "world_size": 3,
+    "tensor_mb": 64,
+    "sum_check": 3.0,
+    "ring_factor_2_N_minus_1_over_N": 1.3333,
+    "median_ms": 122.66,
+    "min_ms": 87.96,
+    "implied_bw_MB_s": 695.7,
+    "implied_bw_Gbps": 5.43
+  },
+  {
+    "world_size": 4,
+    "tensor_mb": 64,
+    "sum_check": 4.0,
+    "ring_factor_2_N_minus_1_over_N": 1.5,
+    "median_ms": 134.44,
+    "min_ms": 106.33,
+    "implied_bw_MB_s": 714.1,
+    "implied_bw_Gbps": 5.58
+  }
+]
