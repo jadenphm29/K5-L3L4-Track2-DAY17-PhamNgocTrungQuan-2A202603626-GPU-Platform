@@ -1,0 +1,80 @@
+app:
+  name: "LogiX-VN Parcel Vision & Routing Platform"
+  one_line: "He thong phan loai anh kien hang va dieu phoi tuyen duong thoi gian thuc cho 100 bang chuyen LogiX-VN (100x quy mo tram don)."
+
+load:
+  peak_rps: 500
+  peak_to_avg: 4.0
+  slo_p95_ms: 200
+  assumption_why: "Mot tram don thu nghiem co tai peak 5 req/s (trung binh 1.25 req/s). Nhan 100x len 100 bang chuyen vung cho peak 500 req/s va trung binh 125 req/s (peak_to_avg=4.0) vao cao diem chia hang 18h-22h. SLO p95 200 ms xuat phat tu khoang cach tu camera toi can gat co khi (250 ms thoi gian troi cua kien hang, chua 50 ms du phong PLC)."
+
+tiers:
+  - name: "ingest-preprocess-gateway"
+    kind: "Deployment"
+    bound: "io"
+    load_share: 1.0
+    per_replica_rps: 200
+    target_util: 0.7
+    replicas_peak: 4
+    replicas_min: 2
+    latency_s: 0.015
+    in_flight: 7.5
+    cold_start_s: 3.0
+    scale_signal: "queue_depth"
+    gpu: {type: "none", per_replica: 0, sharing: "none"}
+
+  - name: "gpu-parcel-classifier"
+    kind: "Deployment"
+    bound: "gpu"
+    load_share: 1.0
+    per_replica_rps: 350
+    target_util: 0.7
+    replicas_peak: 3
+    replicas_min: 2
+    latency_s: 0.04
+    in_flight: 20.0
+    cold_start_s: 12.0
+    scale_signal: "queue_depth"
+    gpu: {type: "NVIDIA T4 16GB", per_replica: 1, sharing: "dedicated"}
+
+  - name: "routing-decision-worker"
+    kind: "Deployment"
+    bound: "cpu"
+    load_share: 1.0
+    per_replica_rps: 120
+    target_util: 0.75
+    replicas_peak: 6
+    replicas_min: 2
+    latency_s: 0.025
+    in_flight: 12.5
+    cold_start_s: 4.0
+    scale_signal: "queue_depth"
+    gpu: {type: "none", per_replica: 0, sharing: "none"}
+
+evidence:
+  from_s1:
+    X_gpu_img_s: 21627.84108727082
+    T_cold_s: 0.1781799000018509
+  from_s2:
+    queue_policy_p95_wait_s: 1.0
+    cpu_policy_p95_wait_s: 106.0
+
+cost:
+  gpu_hour_usd: 0.526
+  gpu_hours_per_day_min: 48.0
+  gpu_hours_per_day_peak: 72.0
+  usd_per_1k_requests: 0.0037
+
+failure_modes:
+  - what: "Dynamic batcher doi du max_batch=32 khi luu luong thap ban dem lam tre qua SLO 200 ms."
+    detect: "Metric gpu_batch_wait_ms_p95 > 25 ms hoac e2e_latency_p95_ms > 150 ms trong khi batch_fill_ratio < 0.3."
+    respond: "Gioi han cung max_batch_wait_ms = 15 ms de flush som khi thap tai; fallback xuong batch=1..8 van dat <10 ms GPU time."
+  - what: "Anh camera bi hong/sai kich thuoc hoac batch dot bien gay CUDA OOM tren GPU pod."
+    detect: "Log CUDA out of memory, container restart count tang, va pod readinessProbe /health/ready fail."
+    respond: "Gateway kiem tra magic bytes & gioi han kich thuoc payload uint8 truoc khi day vao queue; bat max_batch_size cung trong Triton/serving; HPA/KEDA giu minReplicas=2 de khong mat kha nang phuc vu."
+  - what: "Lech tai shard khi mot kho lon (nhu HCM chiem 45% kien hang) bi gom vao 1 routing worker."
+    detect: "Canh bao consumer_lag_max / consumer_lag_avg > 1.5 hoac queue_depth_per_partition lech > 25%."
+    respond: "Su dung khoa chia la full parcel_id bam bang blake2b (da kiem chung o S2 dat imbalance 1.03x) thay vi ma kho."
+  - what: "Song tang tai dot ngot vuot qua headroom lambda*T_cold (6,000 req trong 12s cold start GPU pod)."
+    detect: "Queue depth tang nhanh hon toc do xu ly (queue_growth_rate > 0) va headroom_ratio < 1.2."
+    respond: "KEDA scale ngay theo queue_depth (khong dung CPU vi CPU chi ~15% khi tac IO); giu minReplicas=2 (700 req/s tran tho) du ganh tai 500 req/s khi mot pod dang khoi dong, va ket hop scale-down cooldown 60s."
