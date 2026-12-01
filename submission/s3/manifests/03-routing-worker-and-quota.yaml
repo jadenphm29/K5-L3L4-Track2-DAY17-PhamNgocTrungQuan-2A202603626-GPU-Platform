@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: routing-decision-worker
+  namespace: logix-serving
+  labels:
+    app: logix-parcel-vision
+    tier: routing-worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: routing-decision-worker
+  template:
+    metadata:
+      labels:
+        app: routing-decision-worker
+    spec:
+      containers:
+        - name: routing-worker
+          image: ghcr.io/logix-vn/parcel-router:1.0.0
+          env:
+            - name: WORKERS_PER_POD
+              value: "4"
+            - name: SHARD_KEY
+              value: "parcel_id"
+            - name: SHARD_HASH
+              value: "blake2b"
+            - name: ASYNC_WMS_CONCURRENCY
+              value: "16"
+          resources:
+            requests:
+              cpu: "2"
+              memory: "1Gi"
+            limits:
+              cpu: "4"
+              memory: "2Gi"
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8090
+            initialDelaySeconds: 3
+            periodSeconds: 5
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: routing-worker-queue-scaler
+  namespace: logix-serving
+spec:
+  scaleTargetRef:
+    name: routing-decision-worker
+  minReplicaCount: 2
+  maxReplicaCount: 6
+  pollingInterval: 5
+  cooldownPeriod: 45
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: sum(nats_consumer_num_pending{stream="PARCEL_ROUTING"})
+        threshold: "90"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: logix-serving-gpu-quota
+  namespace: logix-serving
+spec:
+  hard:
+    requests.nvidia.com/gpu: 3
+    limits.nvidia.com/gpu: 3
+    pods: "20"

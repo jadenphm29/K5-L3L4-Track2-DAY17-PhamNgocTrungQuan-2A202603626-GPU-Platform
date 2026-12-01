@@ -1,0 +1,102 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-parcel-classifier
+  namespace: logix-serving
+  labels:
+    app: logix-parcel-vision
+    tier: gpu-inference
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: gpu-parcel-classifier
+  template:
+    metadata:
+      labels:
+        app: gpu-parcel-classifier
+    spec:
+      nodeSelector:
+        nvidia.com/gpu.product: Tesla-T4
+      containers:
+        - name: resnet18-fp16-server
+          image: ghcr.io/logix-vn/parcel-classifier:1.0.0-cu126
+          ports:
+            - containerPort: 8000
+              name: grpc
+            - containerPort: 8001
+              name: metrics
+          env:
+            - name: PRECISION
+              value: "fp16"
+            - name: MEMORY_FORMAT
+              value: "channels_last"
+            - name: MAX_BATCH_SIZE
+              value: "32"
+            - name: MAX_BATCH_WAIT_MS
+              value: "15"
+            - name: PREPROCESS_ON_GPU
+              value: "true"
+          resources:
+            requests:
+              cpu: "2"
+              memory: "4Gi"
+              nvidia.com/gpu: 1
+            limits:
+              cpu: "4"
+              memory: "8Gi"
+              nvidia.com/gpu: 1
+          # Startup + readiness ensure pod receives traffic ONLY after weights load to GPU and warmup batch passes
+          startupProbe:
+            httpGet:
+              path: /health/ready
+              port: 8001
+            failureThreshold: 30
+            periodSeconds: 2
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8001
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8001
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-parcel-classifier
+  namespace: logix-serving
+spec:
+  selector:
+    app: gpu-parcel-classifier
+  ports:
+    - name: grpc
+      port: 8000
+      targetPort: 8000
+    - name: metrics
+      port: 8001
+      targetPort: 8001
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: gpu-classifier-queue-scaler
+  namespace: logix-serving
+spec:
+  scaleTargetRef:
+    name: gpu-parcel-classifier
+  minReplicaCount: 2
+  maxReplicaCount: 3
+  pollingInterval: 5
+  cooldownPeriod: 60
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: sum(nats_consumer_num_pending{stream="PARCEL_GPU_INFER"})
+        threshold: "120"
